@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Azure SSO Playground</title>
+    <script crossorigin src="https://unpkg.com/react@17/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@17/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://alcdn.msauth.net/browser/2.38.0/js/msal-browser.min.js"></script>
+    <style>
+        .loader {
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #3b82f6;
+            border-radius: 50%;
+            width: 20px;
+            height: 20px;
+            animation: spin 1s linear infinite;
+            display: inline-block;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        function AzureSSOPlayground() {
+            const [user, setUser] = useState(null);
+            const [loading, setLoading] = useState(false);
+            const [error, setError] = useState(null);
+            const [tokens, setTokens] = useState(null);
+            const [graphData, setGraphData] = useState(null);
+            const [config, setConfig] = useState({
+                clientId: '',
+                tenantId: '',
+                redirectUri: window.location.origin
+            });
+            const [msalInstance, setMsalInstance] = useState(null);
+
+            const initializeMsal = async () => {
+                if (!config.clientId || !config.tenantId) {
+                    setError("Please enter both Client ID and Tenant ID");
+                    return;
+                }
+
+                try {
+                    const msalConfig = {
+                        auth: {
+                            clientId: config.clientId,
+                            authority: `https://login.microsoftonline.com/${config.tenantId}`,
+                            redirectUri: config.redirectUri
+                        },
+                        cache: {
+                            cacheLocation: "sessionStorage",
+                            storeAuthStateInCookie: false
+                        }
+                    };
+
+                    const instance = new msal.PublicClientApplication(msalConfig);
+                    await instance.initialize();
+                    
+                    // Handle redirect promise
+                    const response = await instance.handleRedirectPromise();
+                    if (response && response.account) {
+                        setUser(response.account);
+                        setTokens({
+                            idToken: response.idToken,
+                            accessToken: response.accessToken
+                        });
+                    }
+                    
+                    // Check for existing accounts
+                    const accounts = instance.getAllAccounts();
+                    if (accounts.length > 0 && !user) {
+                        setUser(accounts[0]);
+                    }
+                    
+                    setMsalInstance(instance);
+                    setError(null);
+                } catch (err) {
+                    setError(`Failed to initialize: ${err.message}`);
+                }
+            };
+
+            const handleLogin = async (type) => {
+                if (!msalInstance) return;
+                
+                setLoading(true);
+                setError(null);
+                
+                const request = {
+                    scopes: ["User.Read", "openid", "profile", "email"]
+                };
+                
+                try {
+                    if (type === 'popup') {
+                        const response = await msalInstance.loginPopup(request);
+                        setUser(response.account);
+                        setTokens({
+                            idToken: response.idToken,
+                            accessToken: response.accessToken
+                        });
+                    } else {
+                        await msalInstance.loginRedirect(request);
+                    }
+                } catch (err) {
+                    setError(`Login failed: ${err.message}`);
+                }
+                setLoading(false);
+            };
+
+            const handleLogout = async (type) => {
+                if (!msalInstance) return;
+                
+                setLoading(true);
+                try {
+                    if (type === 'popup') {
+                        await msalInstance.logoutPopup();
+                        setUser(null);
+                        setTokens(null);
+                        setGraphData(null);
+                    } else {
+                        await msalInstance.logoutRedirect();
+                    }
+                } catch (err) {
+                    setError(`Logout failed: ${err.message}`);
+                }
+                setLoading(false);
+            };
+
+            const callGraphAPI = async () => {
+                if (!msalInstance || !user) return;
+                
+                setLoading(true);
+                setError(null);
+                
+                try {
+                    const request = {
+                        scopes: ["User.Read"],
+                        account: user
+                    };
+                    
+                    let tokenResponse;
+                    try {
+                        tokenResponse = await msalInstance.acquireTokenSilent(request);
+                    } catch (err) {
+                        tokenResponse = await msalInstance.acquireTokenPopup(request);
+                    }
+                    
+                    const response = await fetch("https://graph.microsoft.com/v1.0/me", {
+                        headers: {
+                            Authorization: `Bearer ${tokenResponse.accessToken}`
+                        }
+                    });
+                    
+                    const data = await response.json();
+                    setGraphData(data);
+                    
+                    if (tokenResponse.accessToken) {
+                        setTokens(prev => ({
+                            ...prev,
+                            accessToken: tokenResponse.accessToken
+                        }));
+                    }
+                } catch (err) {
+                    setError(`API call failed: ${err.message}`);
+                }
+                setLoading(false);
+            };
+
+            const copyText = (text) => {
+                navigator.clipboard.writeText(text);
+                alert("Copied!");
+            };
+
+            return (
+                <div className="min-h-screen bg-gray-50 p-4">
+                    <div className="max-w-6xl mx-auto">
+                        <h1 className="text-3xl font-bold mb-2">Azure SSO Playground</h1>
+                        <p className="text-gray-600 mb-6">Test Azure AD authentication flows</p>
+
+                        {!msalInstance && (
+                            <div className="bg-white rounded-lg shadow p-6 mb-6">
+                                <h2 className="text-xl font-semibold mb-4">Setup Azure AD</h2>
+                                <div className="space-y-4">
+                                    <div>
+                                        <label className="block text-sm font-medium mb-1">Client ID</label>
+                                        <input
+                                            type="text"
+                                            value={config.clientId}
+                                            onChange={(e) => setConfig({...config, clientId: e.target.value})}
+                                            className="w-full px-3 py-2 border rounded-md"
+                                            placeholder="Your Azure AD Client ID"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-sm font-medium mb-1">Tenant ID</label>
+                                        <input
+                                            type="text"
+                                            value={config.tenantId}
+                                            onChange={(e) => setConfig({...config, tenantId: e.target.value})}
+                                            className="w-full px-3 py-2 border rounded-md"
+                                            placeholder="Your Azure AD Tenant ID"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-sm font-medium mb-1">Redirect URI</label>
+                                        <input
+                                            type="text"
+                                            value={config.redirectUri}
+                                            onChange={(e) => setConfig({...config, redirectUri: e.target.value})}
+                                            className="w-full px-3 py-2 border rounded-md"
+                                        />
+                                    </div>
+                                    <button
+                                        onClick={initializeMsal}
+                                        className="px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+                                    >
+                                        Initialize MSAL
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+
+                        {error && (
+                            <div className="bg-red-50 border-l-4 border-red-500 p-4 mb-6">
+                                <p className="text-red-700">{error}</p>
+                            </div>
+                        )}
+
+                        {msalInstance && (
+                            <div className="bg-green-50 border-l-4 border-green-500 p-4 mb-6">
+                                <p className="text-green-700">✓ MSAL Ready</p>
+                            </div>
+                        )}
+
+                        {msalInstance && (
+                            <div className="grid md:grid-cols-2 gap-6">
+                                <div className="bg-white rounded-lg shadow p-6">
+                                    <h2 className="text-xl font-semibold mb-4">Authentication</h2>
+                                    <p className="mb-4">
+                                        Status: <span className={`font-medium ${user ? 'text-green-600' : 'text-gray-600'}`}>
+                                            {user ? 'Logged In' : 'Not Logged In'}
+                                        </span>
+                                    </p>
+                                    {!user ? (
+                                        <div className="space-y-2">
+                                            <button
+                                                onClick={() => handleLogin('popup')}
+                                                disabled={loading}
+                                                className="w-full px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50"
+                                            >
+                                                {loading && <span className="loader mr-2"></span>}
+                                                Login (Popup)
+                                            </button>
+                                            <button
+                                                onClick={() => handleLogin('redirect')}
+                                                disabled={loading}
+                                                className="w-full px-4 py-2 border border-blue-600 text-blue-600 rounded hover:bg-blue-50 disabled:opacity-50"
+                                            >
+                                                Login (Redirect)
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-2">
+                                            <button
+                                                onClick={() => handleLogout('popup')}
+                                                disabled={loading}
+                                                className="w-full px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50"
+                                            >
+                                                Logout (Popup)
+                                            </button>
+                                            <button
+                                                onClick={() => handleLogout('redirect')}
+                                                disabled={loading}
+                                                className="w-full px-4 py-2 border border-red-600 text-red-600 rounded hover:bg-red-50 disabled:opacity-50"
+                                            >
+                                                Logout (Redirect)
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div className="bg-white rounded-lg shadow p-6">
+                                    <h2 className="text-xl font-semibold mb-4">User Info</h2>
+                                    {user ? (
+                                        <div className="space-y-2 text-sm">
+                                            <p><strong>Name:</strong> {user.name || 'N/A'}</p>
+                                            <p><strong>Username:</strong> {user.username || 'N/A'}</p>
+                                            <p><strong>Tenant:</strong> {user.tenantId || 'N/A'}</p>
+                                            <button
+                                                onClick={callGraphAPI}
+                                                disabled={loading}
+                                                className="mt-4 px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 disabled:opacity-50"
+                                            >
+                                                {loading && <span className="loader mr-2"></span>}
+                                                Get Graph Data
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <p className="text-gray-500">Please login first</p>
+                                    )}
+                                </div>
+
+                                {graphData && (
+                                    <div className="bg-white rounded-lg shadow p-6 md:col-span-2">
+                                        <h2 className="text-xl font-semibold mb-4">Graph API Data</h2>
+                                        <pre className="bg-gray-100 p-4 rounded overflow-auto text-xs">
+                                            {JSON.stringify(graphData, null, 2)}
+                                        </pre>
+                                    </div>
+                                )}
+
+                                {tokens && (
+                                    <div className="bg-white rounded-lg shadow p-6 md:col-span-2">
+                                        <h2 className="text-xl font-semibold mb-4">Tokens</h2>
+                                        {tokens.idToken && (
+                                            <div className="mb-4">
+                                                <div className="flex justify-between items-center mb-2">
+                                                    <strong>ID Token:</strong>
+                                                    <button
+                                                        onClick={() => copyText(tokens.idToken)}
+                                                        className="text-sm px-2 py-1 bg-gray-200 rounded hover:bg-gray-300"
+                                                    >
+                                                        Copy
+                                                    </button>
+                                                </div>
+                                                <div className="bg-gray-100 p-2 rounded text-xs break-all overflow-auto max-h-24">
+                                                    {tokens.idToken}
+                                                </div>
+                                            </div>
+                                        )}
+                                        {tokens.accessToken && (
+                                            <div>
+                                                <div className="flex justify-between items-center mb-2">
+                                                    <strong>Access Token:</strong>
+                                                    <button
+                                                        onClick={() => copyText(tokens.accessToken)}
+                                                        className="text-sm px-2 py-1 bg-gray-200 rounded hover:bg-gray-300"
+                                                    >
+                                                        Copy
+                                                    </button>
+                                                </div>
+                                                <div className="bg-gray-100 p-2 rounded text-xs break-all overflow-auto max-h-24">
+                                                    {tokens.accessToken}
+                                                </div>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        ReactDOM.render(<AzureSSOPlayground />, document.getElementById('root'));
+    </script>
+</body>
+</html>
